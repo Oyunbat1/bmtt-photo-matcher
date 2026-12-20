@@ -50,6 +50,9 @@ button, input, select { font: inherit; color: inherit; }
 .login .card { width: min(400px, 100%); gap: 14px; }
 .login h1 { font-size: 30px; }
 .login label { display: grid; gap: 4px; font-size: 14px; font-weight: 700; }
+.pw { display: flex; gap: 8px; }
+.pw button { background: var(--field); border: 1px solid var(--line); border-radius: 8px; padding: 0 14px; cursor: pointer; font-weight: 700; white-space: nowrap; min-width: 76px; }
+.pw button:hover { border-color: var(--blue-lite); }
 input, .picker input { background: var(--field); border: 1px solid var(--line); border-radius: 8px; padding: 11px 12px; width: 100%; }
 
 /* home */
