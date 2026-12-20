@@ -1,0 +1,17 @@
+node_modules/
+.next/
+.env
+.env.local
+next-env.d.ts
+*.tsbuildinfo
+.DS_Store
+# Never commit student data
+data/
+*.jpg
+*.jpeg
+*.png
+*.arw
+*.xlsx
+*.xls
+*.numbers
+*.csv
