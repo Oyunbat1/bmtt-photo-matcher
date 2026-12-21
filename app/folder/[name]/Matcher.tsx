@@ -239,6 +239,13 @@ export default function Matcher({ folder }: { folder: string }) {
     if (latest.current) put({ ...latest.current, state: { ...latest.current.state, exported: { at: j.at, classId, files: [] } } });
   }
 
+  /** Take back every answer in this folder at once. Splits, merges and removed photos stay. */
+  const undoAll = () => {
+    if (!confirm(`${P.confirmed} бүлгийн баталгааг бүгдийг нь буцаах уу? Бүлэглэлт, хассан зураг хэвээр үлдэнэ.`)) return;
+    change((s) => ({ ...s, picks: {} }));
+    setPicking(false); setEditing(null); setCur(0);
+  };
+
   const nextRow = row && P.rows[row.index + 1];
   const whoBlock = (r: Row) => editing ? (
     <form className="rename" onSubmit={(e) => { e.preventDefault(); saveName(r.student!); }}>
@@ -376,7 +383,10 @@ export default function Matcher({ folder }: { folder: string }) {
         )}
 
         <section className="card">
-          <h2>Бүх бүлэг</h2>
+          <div className="head">
+            <h2>Бүх бүлэг</h2>
+            <button className="btn" disabled={!P.confirmed} onClick={undoAll}>Бүх баталгааг буцаах ({P.confirmed})</button>
+          </div>
           <p className="note">Жагсаалтын дараалал зөрсөн бол нэг бүлгийг нөгөө дээр нь чирж тавихад хоёр сурагчийн нэр солигдоно. Зураг байрандаа үлдэнэ.</p>
           <div className="grid">
             {P.rows.map((r) => (

@@ -123,3 +123,4 @@ figcaption { display: grid; gap: 6px; font: 12px var(--mono); color: var(--muted
 .cell.dragging { opacity: .45; }
 .cell.over { border-color: var(--amber); border-style: dashed; }
 .export progress { grid-column: 1 / -1; }
+.head { display: flex; gap: 12px; align-items: center; justify-content: space-between; flex-wrap: wrap; }
