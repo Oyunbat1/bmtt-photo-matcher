@@ -43,8 +43,56 @@ export async function getClasses() {
   return [...n].map(([cls, count]) => ({ cls, count })).sort((a, b) => natural(a.cls, b.cls));
 }
 
+/* Corrections to one class, made in the app: the order of the list and fixed names.
+   Plain JSON in matcher-data/edits/<class>.json, so it is also easy to fix by hand. */
+type Edits = { order: string[]; names: Record<string, { last: string; first: string }> };
+const editsFile = (cls: string) => path.join(DATA_DIR, 'edits', `${safe(cls)}.json`);
+const getEdits = async (cls: string): Promise<Edits> => ({ order: [], names: {}, ...(await readJson<Partial<Edits>>(editsFile(cls), {})) });
+
+/** The class list as the app uses it: in the corrected order, with corrected names. */
 export async function classStudents(cls: string) {
-  return (await getStudents()).filter((s) => s.cls === cls);
+  const list = (await getStudents()).filter((s) => s.cls === cls);
+  const e = await getEdits(cls);
+  const at = new Map(e.order.map((id, i) => [id, i]));
+  return list
+    .map((s, i) => ({ s: e.names[s.id] ? { ...s, ...e.names[s.id] } : s, k: at.get(s.id) ?? e.order.length + i }))
+    .sort((a, b) => a.k - b.k)
+    .map((x) => x.s);
+}
+
+async function writeClassExcel(cls: string, list: Student[]) {
+  const XLSX = await import('xlsx');
+  // Only what matching needs. The national ID number is left out of these files.
+  const rows = [['№', 'PERSON_ID', 'Анги', 'Овог', 'Нэр'], ...list.map((s, i) => [i + 1, s.id, s.cls, s.last, s.first])];
+  const ws = XLSX.utils.aoa_to_sheet(rows);
+  ws['!cols'] = [{ wch: 5 }, { wch: 18 }, { wch: 8 }, { wch: 22 }, { wch: 22 }];
+  const out = XLSX.utils.book_new();
+  XLSX.utils.book_append_sheet(out, ws, safe(cls).slice(0, 31));
+  await fs.mkdir(excelDir, { recursive: true });
+  await fs.writeFile(path.join(excelDir, `${safe(cls)}.xlsx`), XLSX.write(out, { type: 'buffer', bookType: 'xlsx' }));
+}
+
+/** Save a new order and/or corrected names for one class. Unknown IDs are dropped. */
+export async function saveClassEdits(cls: string, input: unknown) {
+  const ids = new Set((await getStudents()).filter((s) => s.cls === cls).map((s) => s.id));
+  if (!ids.size) throw new Error('Анги олдсонгүй.');
+  const i = (input ?? {}) as Record<string, unknown>;
+  const e = await getEdits(cls);
+  if (Array.isArray(i.order)) e.order = [...new Set(i.order.filter((x): x is string => typeof x === 'string' && ids.has(x)))];
+  if (i.names && typeof i.names === 'object') {
+    for (const [id, v] of Object.entries(i.names as Record<string, unknown>)) {
+      if (!ids.has(id)) continue;
+      if (v === null) { delete e.names[id]; continue; } // back to the name from the school list
+      const n = v as Record<string, unknown>;
+      const clean = (x: unknown) => String(x ?? '').replace(/\s+/g, ' ').trim().slice(0, 80);
+      if (!clean(n.last) && !clean(n.first)) throw new Error('Нэр хоосон байж болохгүй.');
+      e.names[id] = { last: clean(n.last), first: clean(n.first) };
+    }
+  }
+  await writeJson(editsFile(cls), e);
+  const list = await classStudents(cls);
+  await writeClassExcel(cls, list);
+  return list;
 }
 
 const cell = (v: unknown) => {
@@ -91,16 +139,9 @@ export async function importStudents(buf: Buffer) {
     await fs.mkdir(excelDir, { recursive: true });
     const by = new Map<string, Student[]>();
     students.forEach((s) => by.set(s.cls, [...(by.get(s.cls) || []), s]));
-    for (const [cls, list] of by) {
-      // Only what matching needs. The national ID number is left out of these files.
-      const rows = [['№', 'PERSON_ID', 'Анги', 'Овог', 'Нэр'], ...list.map((s, i) => [i + 1, s.id, s.cls, s.last, s.first])];
-      const ws = XLSX.utils.aoa_to_sheet(rows);
-      ws['!cols'] = [{ wch: 5 }, { wch: 18 }, { wch: 8 }, { wch: 22 }, { wch: 22 }];
-      const out = XLSX.utils.book_new();
-      XLSX.utils.book_append_sheet(out, ws, safe(cls).slice(0, 31));
-      await fs.writeFile(path.join(excelDir, `${safe(cls)}.xlsx`), XLSX.write(out, { type: 'buffer', bookType: 'xlsx' }));
-    }
     await writeJson(studentsFile, students);
+    // corrections made in the app (order, names) survive a new upload of the list
+    for (const cls of by.keys()) await writeClassExcel(cls, await classStudents(cls));
     return { students: students.length, classes: by.size, duplicates: dup.size };
   }
   throw new Error('PERSON_ID багана олдсонгүй.');
@@ -169,6 +210,24 @@ export async function saveState(folder: string, input: unknown) {
   if (next.classId && !(await getClasses()).some((c) => c.cls === next.classId)) next.classId = '';
   await writeJson(stateFile(folder), next);
   return next;
+}
+
+/** Add one photo (for example of a student who came late) to a class folder. Existing files are never replaced. */
+export async function addPhoto(folder: string, fileName: string, buf: Buffer) {
+  const base = path.basename(fileName.normalize('NFC')).replace(/[\\/:*?"<>|]+/g, '_').replace(/^\.+/, '');
+  if (!IMG.test(base)) throw new Error(`${fileName}: зөвхөн JPG эсвэл PNG зураг нэмнэ.`);
+  const jpg = buf[0] === 0xff && buf[1] === 0xd8, png = buf.subarray(0, 8).toString('latin1') === '\x89PNG\r\n\x1a\n';
+  if (!jpg && !png) throw new Error(`${fileName}: зураг биш файл байна.`);
+  const dir = path.join(PHOTOS_DIR, folder), ext = path.extname(base), stem = base.slice(0, -ext.length);
+  for (let n = 1; n < 100; n++) {
+    const name = n === 1 ? base : `${stem}_${n}${ext}`, dest = path.join(dir, name);
+    const old = await fs.readFile(dest).catch(() => null);
+    if (old && old.equals(buf)) return { name, added: false }; // the same photo is already here
+    if (old) continue;
+    await fs.writeFile(dest, buf, { flag: 'wx' });
+    return { name, added: true };
+  }
+  throw new Error(`${fileName}: ийм нэртэй файл хэт олон байна.`);
 }
 
 /* ---------- indexing: thumbnails, capture time, head pose ---------- */

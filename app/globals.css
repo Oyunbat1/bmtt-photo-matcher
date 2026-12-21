@@ -114,3 +114,12 @@ figcaption { display: grid; gap: 6px; font: 12px var(--mono); color: var(--muted
 
 .zoom { position: fixed; inset: 0; background: rgba(4, 8, 16, .94); display: grid; place-items: center; gap: 10px; padding: 16px; cursor: zoom-out; z-index: 10; grid-template-rows: 1fr auto; }
 .zoom img { max-width: 100%; max-height: calc(100vh - 100px); object-fit: contain; }
+
+/* correcting the list: rename, trade names by drag and drop, add photos */
+.ask .acts button { font-size: 13px; }
+.rename { display: grid; gap: 8px; }
+.rename label { display: grid; gap: 3px; font-size: 13px; font-weight: 700; color: var(--muted); }
+.cell[draggable="true"] { cursor: grab; }
+.cell.dragging { opacity: .45; }
+.cell.over { border-color: var(--amber); border-style: dashed; }
+.export progress { grid-column: 1 / -1; }

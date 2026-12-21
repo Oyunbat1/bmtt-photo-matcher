@@ -27,33 +27,43 @@ export default function Matcher({ folder }: { folder: string }) {
   const [saved, setSaved] = useState<'ok' | 'saving' | 'failed'>('ok');
   const [result, setResult] = useState<{ text: string; ok: boolean } | null>(null);
   const [exporting, setExporting] = useState(false);
+  const [editing, setEditing] = useState<{ last: string; first: string } | null>(null);
+  const [drag, setDrag] = useState<{ from: number; over: number | null } | null>(null);
+  const [adding, setAdding] = useState<{ text: string; ok: boolean; busy: boolean } | null>(null);
+  const fileInput = useRef<HTMLInputElement>(null);
   const queue = useRef<Promise<unknown>>(Promise.resolve());
   const started = useRef(false);
 
-  // Load the folder. The first visit also prepares previews, a few photos per request.
+  // Load the folder. The first visit (and any visit after photos were added) also prepares
+  // previews, a few photos per request.
+  const load = useCallback(async (first: boolean) => {
+    try {
+      let d: Data = await fetch(api).then((r) => r.json());
+      if ((d as { error?: string }).error) throw new Error((d as { error?: string }).error);
+      while (!d.indexed) {
+        const s = await fetch(`${api}/index`, { method: 'POST' }).then((r) => r.json());
+        if (s.error) throw new Error(s.error);
+        if (s.wait) await new Promise((r) => setTimeout(r, 1500));
+        else setProgress({ done: s.done, total: s.total });
+        if (s.indexed) d = await fetch(api).then((r) => r.json());
+      }
+      put(d);
+      setProgress(null);
+      if (first) {
+        const P = plan(d.photos, d.students, d.state);
+        const open = P.rows.findIndex((r) => r.status === 'suggested' || r.status === 'none');
+        setCur(open < 0 ? 0 : open);
+      }
+    } catch (e) {
+      setError((e as Error).message || 'Ачаалж чадсангүй.');
+    }
+  }, [api, put]);
+
   useEffect(() => {
     if (started.current) return;
     started.current = true;
-    (async () => {
-      try {
-        let d: Data = await fetch(api).then((r) => r.json());
-        if ((d as { error?: string }).error) throw new Error((d as { error?: string }).error);
-        while (!d.indexed) {
-          const s = await fetch(`${api}/index`, { method: 'POST' }).then((r) => r.json());
-          if (s.error) throw new Error(s.error);
-          if (s.wait) await new Promise((r) => setTimeout(r, 1500));
-          else setProgress({ done: s.done, total: s.total });
-          if (s.indexed) d = await fetch(api).then((r) => r.json());
-        }
-        put(d);
-        const P = plan(d.photos, d.students, d.state);
-        const first = P.rows.findIndex((r) => r.status === 'suggested' || r.status === 'none');
-        setCur(first < 0 ? 0 : first);
-      } catch (e) {
-        setError((e as Error).message || 'Ачаалж чадсангүй.');
-      }
-    })();
-  }, [api, put]);
+    load(true);
+  }, [load]);
 
   const P = useMemo(() => (data ? plan(data.photos, data.students, data.state) : null), [data]);
   const row: Row | undefined = P?.rows[Math.min(cur, (P?.rows.length || 1) - 1)];
@@ -63,6 +73,7 @@ export default function Matcher({ folder }: { folder: string }) {
     const d = latest.current;
     if (!d) return;
     const state = fn(structuredClone(d.state));
+    const newClass = state.classId !== d.state.classId;
     put({ ...d, state });
     setResult(null);
     setSaved('saving');
@@ -72,7 +83,7 @@ export default function Matcher({ folder }: { folder: string }) {
       const j: Data = await res.json();
       setSaved('ok');
       // a new class brings a new student list
-      if (latest.current && j.state.classId === latest.current.state.classId) put({ ...latest.current, students: j.students });
+      if (newClass && latest.current && j.state.classId === latest.current.state.classId) put({ ...latest.current, students: j.students });
     });
   }, [api, put]);
 
@@ -123,6 +134,62 @@ export default function Matcher({ folder }: { folder: string }) {
     return s;
   });
 
+  /** Save a corrected order or corrected names of the class list (shared by every folder of this class). */
+  const saveClass = (students: Student[], body: { order?: string[]; names?: Record<string, { last: string; first: string }> }) => {
+    const d = latest.current;
+    if (!d) return;
+    const cls = d.state.classId;
+    put({ ...d, students });
+    setSaved('saving');
+    queue.current = queue.current.then(async () => {
+      const res = await fetch(`/api/classes/${encodeURIComponent(cls)}`, { method: 'PUT', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body) }).catch(() => null);
+      setSaved(res?.ok ? 'ok' : 'failed');
+    });
+  };
+
+  /** Two groups trade students: the list order is corrected, and confirmed answers follow. */
+  const swapNames = (a: Row, b: Row) => {
+    const d = latest.current;
+    if (!d || !a.student || !b.student || a.index === b.index) return;
+    const A = a.student.id, B = b.student.id;
+    const students = d.students.map((s) => (s.id === A ? b.student! : s.id === B ? a.student! : s));
+    saveClass(students, { order: students.map((s) => s.id) });
+    change((s) => {
+      if (a.status === 'confirmed') s.picks[a.key] = B;
+      if (b.status === 'confirmed') s.picks[b.key] = A;
+      return s;
+    });
+  };
+
+  const saveName = (st: Student) => {
+    const d = latest.current;
+    if (!d || !editing) return;
+    const tidy = (x: string) => x.replace(/\s+/g, ' ').trim();
+    const name = { last: tidy(editing.last), first: tidy(editing.first) };
+    if (!name.last && !name.first) return;
+    saveClass(d.students.map((s) => (s.id === st.id ? { ...s, ...name } : s)), { names: { [st.id]: name } });
+    setEditing(null);
+  };
+
+  /** Add photos (a student who came late) to this class folder, then prepare them like the rest. */
+  async function addPhotos(files: File[]) {
+    if (!files.length) return;
+    let added = 0, same = 0;
+    for (const [i, f] of files.entries()) {
+      setAdding({ text: `Нэмж байна… ${i + 1} / ${files.length}`, ok: true, busy: true });
+      const body = new FormData();
+      body.set('file', f);
+      const res = await fetch(`/api/upload/${encodeURIComponent(folder)}`, { method: 'POST', body }).catch(() => null);
+      const j = await res?.json().catch(() => null);
+      if (!res?.ok) { setAdding({ text: j?.error || `${f.name}: нэмж чадсангүй.`, ok: false, busy: false }); if (added) await load(false); return; }
+      if (j.added) added++; else same++;
+    }
+    setAdding({ text: 'Зургийг бэлдэж байна…', ok: true, busy: true });
+    await queue.current;
+    await load(false);
+    setAdding({ text: `${added} зураг нэмлээ.` + (same ? ` ${same} зураг аль хэдийн энэ хавтсанд байсан.` : '') + ' Авсан цагаараа бүлэгт орсон; ихэвчлэн жагсаалтын төгсгөлд байна.', ok: true, busy: false });
+  }
+
   // Keyboard: Enter = yes, N = no, arrows = previous / next group
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
@@ -172,6 +239,26 @@ export default function Matcher({ folder }: { folder: string }) {
     if (latest.current) put({ ...latest.current, state: { ...latest.current.state, exported: { at: j.at, classId, files: [] } } });
   }
 
+  const nextRow = row && P.rows[row.index + 1];
+  const whoBlock = (r: Row) => editing ? (
+    <form className="rename" onSubmit={(e) => { e.preventDefault(); saveName(r.student!); }}>
+      <label>Овог<input value={editing.last} onChange={(e) => setEditing({ ...editing, last: e.target.value })} maxLength={80} autoFocus /></label>
+      <label>Нэр<input value={editing.first} onChange={(e) => setEditing({ ...editing, first: e.target.value })} maxLength={80} /></label>
+      <div className="btns">
+        <button className="btn primary" disabled={!editing.last.trim() && !editing.first.trim()}>Хадгалах</button>
+        <button className="btn" type="button" onClick={() => setEditing(null)}>Болих</button>
+      </div>
+    </form>
+  ) : (
+    <>
+      <p className="who">{fullName(r.student!) || '(нэргүй)'} <code>{r.student!.id}</code></p>
+      <div className="acts">
+        <button onClick={() => setEditing({ last: r.student!.last, first: r.student!.first })}>✎ Нэр засах</button>
+        {nextRow?.student && <button onClick={() => swapNames(r, nextRow)} title="Жагсаалтын дараалал зөрсөн үед">⇄ Дараагийн бүлэгтэй нэр солих</button>}
+      </div>
+    </>
+  );
+
   return (
     <>
       <header className="top">
@@ -205,9 +292,9 @@ export default function Matcher({ folder }: { folder: string }) {
         {row && (
           <section className="card current">
             <div className="nav">
-              <button className="btn" onClick={() => { setCur(row.index - 1); setPicking(false); }} disabled={row.index === 0} aria-label="Өмнөх бүлэг">◀</button>
+              <button className="btn" onClick={() => { setCur(row.index - 1); setPicking(false); setEditing(null); }} disabled={row.index === 0} aria-label="Өмнөх бүлэг">◀</button>
               <h2>Бүлэг {row.index + 1} / {P.rows.length}</h2>
-              <button className="btn" onClick={() => { setCur(row.index + 1); setPicking(false); }} disabled={row.index === P.rows.length - 1} aria-label="Дараагийн бүлэг">▶</button>
+              <button className="btn" onClick={() => { setCur(row.index + 1); setPicking(false); setEditing(null); }} disabled={row.index === P.rows.length - 1} aria-label="Дараагийн бүлэг">▶</button>
               {row.photos.length !== 3 && <span className="tag warn">{row.photos.length} зураг</span>}
             </div>
 
@@ -257,7 +344,7 @@ export default function Matcher({ folder }: { folder: string }) {
                 ) : row.status === 'suggested' ? (
                   <>
                     <p className="q">Энэ сурагч мөн үү?</p>
-                    <p className="who">{fullName(row.student!) || '(нэргүй)'} <code>{row.student!.id}</code></p>
+                    {whoBlock(row)}
                     <div className="btns">
                       <button className="btn primary" onClick={() => setPick(row, row.student!.id)}>Тийм <kbd>Enter</kbd></button>
                       <button className="btn" onClick={() => setPicking(true)}>Үгүй, өөр сурагч <kbd>N</kbd></button>
@@ -266,7 +353,7 @@ export default function Matcher({ folder }: { folder: string }) {
                 ) : row.status === 'confirmed' ? (
                   <>
                     <p className="q ok">✓ Баталсан</p>
-                    <p className="who">{fullName(row.student!) || '(нэргүй)'} <code>{row.student!.id}</code></p>
+                    {whoBlock(row)}
                     <div className="btns">
                       <button className="btn" onClick={() => setPicking(true)}>Өөр сурагч сонгох</button>
                       <button className="btn" onClick={() => setPick(row, null)}>Баталгааг буцаах</button>
@@ -290,10 +377,16 @@ export default function Matcher({ folder }: { folder: string }) {
 
         <section className="card">
           <h2>Бүх бүлэг</h2>
+          <p className="note">Жагсаалтын дараалал зөрсөн бол нэг бүлгийг нөгөө дээр нь чирж тавихад хоёр сурагчийн нэр солигдоно. Зураг байрандаа үлдэнэ.</p>
           <div className="grid">
             {P.rows.map((r) => (
-              <button key={r.key} className={`cell ${r.status}${r.index === row?.index ? ' on' : ''}${r.student && P.twice.includes(r.student.id) && r.status === 'confirmed' ? ' twice' : ''}`}
-                onClick={() => { setCur(r.index); setPicking(false); window.scrollTo({ top: 0, behavior: 'smooth' }); }}>
+              <button key={r.key} className={`cell ${r.status}${r.index === row?.index ? ' on' : ''}${drag?.from === r.index ? ' dragging' : ''}${drag?.over === r.index ? ' over' : ''}${r.student && P.twice.includes(r.student.id) && r.status === 'confirmed' ? ' twice' : ''}`}
+                draggable={!!r.student}
+                onDragStart={(e) => { e.dataTransfer.effectAllowed = 'move'; e.dataTransfer.setData('text/plain', String(r.index)); setDrag({ from: r.index, over: null }); }}
+                onDragOver={(e) => { if (drag && r.student && drag.from !== r.index) { e.preventDefault(); if (drag.over !== r.index) setDrag({ ...drag, over: r.index }); } }}
+                onDrop={(e) => { e.preventDefault(); if (drag) swapNames(P.rows[drag.from], r); setDrag(null); }}
+                onDragEnd={() => setDrag(null)}
+                onClick={() => { setCur(r.index); setPicking(false); setEditing(null); window.scrollTo({ top: 0, behavior: 'smooth' }); }}>
                 {/* eslint-disable-next-line @next/next/no-img-element */}
                 <img src={src(r.key)} alt="" loading="lazy" />
                 <span className="n">{r.index + 1}{r.photos.length !== 3 && <i> · {r.photos.length} зураг</i>}</span>
@@ -324,6 +417,18 @@ export default function Matcher({ folder }: { folder: string }) {
             </div>
           </section>
         )}
+
+        <section className="card export">
+          <div>
+            <h2>Зураг нэмэх</h2>
+            <p className="note">Хожим ирж зургаа авахуулсан сурагчийн зургийг энд нэмнэ (JPG, PNG). Зураг энэ ангийн хавтсанд хуулагдана; байгаа зураг солигдохгүй.</p>
+          </div>
+          <input ref={fileInput} type="file" accept=".jpg,.jpeg,.png,image/jpeg,image/png" multiple hidden
+            onChange={(e) => { const f = [...(e.target.files || [])]; e.target.value = ''; addPhotos(f); }} />
+          <button className="btn" disabled={adding?.busy} onClick={() => fileInput.current?.click()}>{adding?.busy ? 'Түр хүлээнэ үү…' : 'Зураг сонгох'}</button>
+          {adding && <p className={adding.ok ? 'msg ok' : 'msg bad'} role="status">{adding.text}</p>}
+          {progress && adding?.busy && <progress value={progress.done} max={progress.total} />}
+        </section>
 
         <section className="card export">
           <div>

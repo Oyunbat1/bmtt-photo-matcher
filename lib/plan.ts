@@ -47,6 +47,7 @@ export function plan(photos: Photo[], students: Student[], state: State) {
   const at = new Map(students.map((s, i) => [s.id, i]));
   const manual = new Set(groups.map((g) => state.picks[g[0].name]).filter(Boolean));
   let last = -1;
+  const offered = new Set<string>();
   const rows: Row[] = groups.map((g, index) => {
     const key = g[0].name;
     if (key in state.picks) {
@@ -61,8 +62,11 @@ export function plan(photos: Photo[], students: Student[], state: State) {
     }
     let k = last + 1;
     while (k < students.length && manual.has(students[k].id)) k++;
-    if (k < students.length) {
-      last = k;
+    // past the end of the list (a student who came back later): offer whoever still has no photos
+    if (k >= students.length) k = students.findIndex((s) => !manual.has(s.id) && !offered.has(s.id));
+    else last = k;
+    if (k >= 0 && k < students.length && !offered.has(students[k].id)) {
+      offered.add(students[k].id);
       return { index, key, photos: g, student: students[k], status: 'suggested' };
     }
     return { index, key, photos: g, student: null, status: 'none' };

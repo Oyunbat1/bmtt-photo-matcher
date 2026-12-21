@@ -29,6 +29,15 @@ Open http://localhost:3210 and sign in with `APP_USER` / `APP_PASSWORD` from `.e
 4. For each group the next student in list order is suggested. Answer Yes (Enter) or No (N) and pick the right one. Split, merge or drop photos when a group is wrong.
 5. "Copy" writes the confirmed groups to `../renamed/`. Originals are never changed.
 
+## Fixing a list that does not match the photos
+
+- **Two students in the wrong order**: in "Бүх бүлэг", drag one group onto the other, or use "⇄ Дараагийн бүлэгтэй нэр солих". The two names trade places; photos stay where they are.
+- **A wrong name**: "✎ Нэр засах" under the student's name.
+- **A student who came late**: "Зураг нэмэх" at the bottom copies their photos into the class folder. They are grouped by capture time, usually at the end.
+
+Order and name corrections are saved per class in `../matcher-data/edits/<class>.json`
+(`order`: person IDs, `names`: person ID → `last` / `first`), and the class Excel is rewritten to match.
+
 ## Test
 
 ```bash

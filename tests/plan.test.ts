@@ -57,3 +57,22 @@ test('more groups than students leaves the rest unassigned; a pick from another 
   assert.deepEqual(plan(p, kids(1), { ...emptyState(), picks: { p0: 'other' } }).rows.map((r) => r.status), ['suggested', 'none']);
   assert.deepEqual(plan([], kids(1), emptyState()).rows, []);
 });
+test('a student who comes back after the list ran out is offered from those without photos', () => {
+  // 3 students, the 2nd was away: groups are 1st, 3rd, then the 2nd comes late
+  const p = shots([F, L, R, F, L, R, F, L, R]);
+  const P = plan(p, kids(3), { ...emptyState(), picks: { p0: 'id0', p3: 'id2' } });
+  assert.deepEqual(P.rows.map((r) => [r.student?.id, r.status]), [['id0', 'confirmed'], ['id2', 'confirmed'], ['id1', 'suggested']]);
+});
+test('late groups never offer the same student twice', () => {
+  const p = shots([F, L, R, F, L, R, F, L, R, F, L, R]);
+  const P = plan(p, kids(3), { ...emptyState(), picks: { p0: 'id2' } });
+  assert.deepEqual(P.rows.map((r) => r.student?.id ?? null), ['id2', 'id0', 'id1', null]);
+});
+test('trading two places in the list trades the two suggestions and nothing else', () => {
+  const p = shots([F, L, R, F, L, R, F, L, R, F, L, R]);
+  const k = kids(4), swapped = [k[0], k[2], k[1], k[3]];
+  assert.deepEqual(plan(p, swapped, emptyState()).rows.map((r) => r.student!.id), ['id0', 'id2', 'id1', 'id3']);
+  // one of the two is already confirmed: its answer is rewritten, the other follows the list
+  const P = plan(p, swapped, { ...emptyState(), picks: { p3: 'id2' } });
+  assert.deepEqual(P.rows.map((r) => [r.student!.id, r.status]), [['id0', 'suggested'], ['id2', 'confirmed'], ['id1', 'suggested'], ['id3', 'suggested']]);
+});
